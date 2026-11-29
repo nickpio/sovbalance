@@ -26,7 +26,7 @@ header {
     height: 70px;
     display: flex;
     align-items: center;
-    justify-content: space-between;
+    gap: 12px;
     padding: 0 40px;
     background: var(--bg);
     border-bottom: 1px solid var(--border);
@@ -50,10 +50,38 @@ header h1 {
     font-size: 22px;
 }
 
+.logo-title {
+    margin-right: auto;
+}
+
 .header-buttons {
     display: flex;
     align-items: center;
     gap: 12px;
+}
+
+.btn.btn-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 6px;
+    line-height: 0;
+    background: transparent;
+    color: var(--text);
+    opacity: .8;
+    transition: opacity .12s ease;
+}
+
+.btn.btn-icon:hover {
+    opacity: 1;
+}
+
+.settings-btn svg {
+    transition: transform .3s ease;
+}
+
+.settings-btn:hover svg {
+    transform: rotate(45deg);
 }
 
 .container {
@@ -787,6 +815,10 @@ footer {
         font-size: 14px;
     }
 
+    .btn.btn-icon {
+        padding: 6px;
+    }
+
 
 }
 
@@ -804,7 +836,15 @@ footer {
         padding: 10px;
     }
 
+    /* Keep the gear in the top-right corner beside the logo; the other
+       buttons drop to their own row. */
+    .settings-btn {
+        order: 1;
+    }
+
     .header-buttons {
+        order: 2;
+        flex-basis: 100%;
         flex-wrap: wrap;
     }
 }
