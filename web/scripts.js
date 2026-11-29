@@ -761,7 +761,7 @@ function renderRows() {
         const rowAttr = canWrite ? `onclick="editWallet(${Number(w.id)})"` : `class="view-only-row"`
         rows += `
 <tr ${rowAttr}>
-<td class="walletName">${escapeHtml(w.wallet)}<span class="coin-badge ${asset}">${asset.toUpperCase()}</span>${categoryBadge(w)}${notes}${status}</td>
+<td class="walletName">${escapeHtml(w.wallet)}<img class="coin-logo" src="/symbols/${asset}.png" alt="${asset.toUpperCase()}" title="${COINS[asset].name}" width="18" height="18">${categoryBadge(w)}${notes}${status}</td>
 <td class="percentage">${perc}%</td>
 <td class="balance" title="${escapeHtml(amountTitle(w))}">${formatAmount(w)}</td>
 <td class="chevron">${canWrite ? "›" : ""}</td>
