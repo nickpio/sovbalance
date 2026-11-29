@@ -91,6 +91,9 @@ function normalizeStoredWallet(w) {
   if (!w.type) {
     w.type = w.address ? "xmr" : "btc"
   }
+  if (w.category && !["cold", "hot"].includes(w.category)) {
+    delete w.category
+  }
   return w
 }
 
@@ -844,6 +847,39 @@ function validateWalletFields(type, body, { excludeId = null, missingXpubError }
 }
 
 
+// Storage classification and free-form notes. Both are optional; a body
+// without the key leaves the stored value alone so older clients keep working.
+const WALLET_CATEGORIES = ["cold", "hot"]
+const NOTES_MAX = 500
+
+function readClassification(body) {
+  const out = {}
+  if (Object.prototype.hasOwnProperty.call(body, "category")) {
+    const category = String(body.category || "").trim().toLowerCase()
+    if (category && !WALLET_CATEGORIES.includes(category)) {
+      return { error: "category must be cold or hot" }
+    }
+    out.category = category || null
+  }
+  if (Object.prototype.hasOwnProperty.call(body, "notes")) {
+    const notes = String(body.notes == null ? "" : body.notes).replace(/\r\n?/g, "\n").trim()
+    if (notes.length > NOTES_MAX) {
+      return { error: "notes must be " + NOTES_MAX + " characters or fewer" }
+    }
+    out.notes = notes || null
+  }
+  return { fields: out }
+}
+
+function applyClassification(wallet, fields) {
+  for (const key of ["category", "notes"]) {
+    if (!(key in fields)) continue
+    if (fields[key] === null) delete wallet[key]
+    else wallet[key] = fields[key]
+  }
+}
+
+
 app.post("/wallet", (req, res) => {
 
   try {
@@ -858,8 +894,14 @@ app.post("/wallet", (req, res) => {
     if (validated.error)
       return res.status(400).json({ error: validated.error })
 
+    const classification = readClassification(req.body)
+    if (classification.error)
+      return res.status(400).json({ error: classification.error })
+
     const id = wallets.length > 0 ? Math.max(...wallets.map(w => w.id)) + 1 : 0
-    wallets.push({ id, wallet, ...validated.fields, balance: 0 })
+    const entry = { id, wallet, ...validated.fields, balance: 0 }
+    applyClassification(entry, classification.fields)
+    wallets.push(entry)
 
     if (!saveWalletsToResponse(res)) return
 
@@ -972,7 +1014,13 @@ app.post("/wallet/update", (req, res) => {
     return res.status(400).json({ error: validated.error })
   }
 
+  const classification = readClassification(req.body)
+  if (classification.error) {
+    return res.status(400).json({ error: classification.error })
+  }
+
   current.wallet = wallet
+  applyClassification(current, classification.fields)
   Object.assign(current, validated.fields)
   if (validated.fields.type === "zec") {
     if (validated.fields.ufvk) {

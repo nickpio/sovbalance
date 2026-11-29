@@ -756,10 +756,12 @@ function renderRows() {
                 ? `<div class="wallet-warning">Spend detection unavailable (${escapeHtml(w.autoSpends.error)}). Balance may include spent funds.</div>`
                 : "")
 
+        const notes = w.notes ? `<div class="wallet-notes">${escapeHtml(w.notes)}</div>` : ""
+
         const rowAttr = canWrite ? `onclick="editWallet(${Number(w.id)})"` : `class="view-only-row"`
         rows += `
 <tr ${rowAttr}>
-<td class="walletName">${escapeHtml(w.wallet)}<span class="coin-badge ${asset}">${asset.toUpperCase()}</span>${status}</td>
+<td class="walletName">${escapeHtml(w.wallet)}<span class="coin-badge ${asset}">${asset.toUpperCase()}</span>${categoryBadge(w)}${notes}${status}</td>
 <td class="percentage">${perc}%</td>
 <td class="balance" title="${escapeHtml(amountTitle(w))}">${formatAmount(w)}</td>
 <td class="chevron">${canWrite ? "›" : ""}</td>
@@ -1107,6 +1109,49 @@ async function saveWalletRequest(url, body, fallbackError) {
 }
 
 
+const WALLET_CATEGORIES = {
+    cold: "Cold Storage",
+    hot: "Hot Wallet"
+}
+
+const NOTES_MAX = 500
+
+// Category tabs and a notes box, shared by the Add and Edit dialogs.
+function classificationHtml(wallet = {}) {
+    const current = WALLET_CATEGORIES[wallet.category] ? wallet.category : ""
+    const options = [["", "Unclassified"], ...Object.entries(WALLET_CATEGORIES)]
+    const tabs = options.map(([id, name]) =>
+        `<button type="button" class="asset-tab category-tab${id === current ? " active" : ""}" data-category="${id}">${name}</button>`
+    ).join("")
+    return `
+<div class="classification">
+  <div class="settings-label">Storage type</div>
+  <div class="asset-tabs category-tabs" role="group" aria-label="Storage type">${tabs}</div>
+  <textarea id="swal-notes" class="swal2-textarea wallet-notes-input" rows="3" maxlength="${NOTES_MAX}" placeholder="Notes (optional)">${escapeHtml(wallet.notes || "")}</textarea>
+</div>`
+}
+
+function bindClassification(root) {
+    const tabs = root.querySelectorAll(".category-tab")
+    tabs.forEach(tab => tab.addEventListener("click", () => {
+        tabs.forEach(t => t.classList.toggle("active", t === tab))
+    }))
+}
+
+function readClassification(root) {
+    const active = root.querySelector(".category-tab.active")
+    return {
+        category: (active && active.dataset.category) || "",
+        notes: document.getElementById("swal-notes").value.trim().slice(0, NOTES_MAX)
+    }
+}
+
+function categoryBadge(w) {
+    const name = WALLET_CATEGORIES[w.category]
+    return name ? `<span class="category-badge ${w.category}">${name}</span>` : ""
+}
+
+
 async function openWalletModal() {
 
     if (!canWrite || !requireSwal()) return
@@ -1169,6 +1214,7 @@ spellcheck="false"></textarea>
 <input id="swal-zec-birthday" class="swal2-input" placeholder="Birthday height (blank = NU5)" inputmode="numeric" style="display:none">
 <div class="wallet-hint">Requires the Zcash Node app. Paste a transparent t1/t3 address, or a unified viewing key starting with uview1. Birthday defaults to NU5 (1687104); set it earlier only if this wallet received funds before May 2022. First shielded sync can take a while and resumes on the next rescan.</div>
 </div>
+${classificationHtml()}
 `,
 
         showCancelButton: true,
@@ -1180,8 +1226,9 @@ spellcheck="false"></textarea>
             const xpubInput = document.getElementById("swal-xpub")
             const zecBirthdayInput = document.getElementById("swal-zec-birthday")
             const label = document.getElementById("wallet-type")
-            const tabs = root.querySelectorAll(".asset-tab")
+            const tabs = root.querySelectorAll(".asset-tab[data-asset]")
             const btn = Swal.getConfirmButton()
+            bindClassification(root)
 
             let asset = enabled[0]
             btn.disabled = true
@@ -1246,12 +1293,14 @@ spellcheck="false"></textarea>
         },
 
         preConfirm: () => {
-            const active = Swal.getHtmlContainer().querySelector(".asset-tab.active")
+            const root = Swal.getHtmlContainer()
+            const active = root.querySelector(".asset-tab[data-asset].active")
             const type = (active && active.dataset.asset) || enabled[0]
 
             if (!assetEnabled(type)) return false
 
             const wallet = cleanInput(document.getElementById("swal-wallet").value)
+            const classification = readClassification(root)
 
             if (type === "xmr") {
                 return {
@@ -1259,18 +1308,19 @@ spellcheck="false"></textarea>
                     type: "xmr",
                     address: val("swal-address"),
                     viewKey: val("swal-viewkey"),
-                    restoreHeight: val("swal-restore") || 0
+                    restoreHeight: val("swal-restore") || 0,
+                    ...classification
                 }
             }
 
             if (type === "zec") {
                 const zecAddress = val("swal-zec-address")
                 return zecAddress.startsWith("uview1")
-                    ? { wallet, type: "zec", ufvk: zecAddress, birthday: val("swal-zec-birthday") }
-                    : { wallet, type: "zec", address: zecAddress }
+                    ? { wallet, type: "zec", ufvk: zecAddress, birthday: val("swal-zec-birthday"), ...classification }
+                    : { wallet, type: "zec", address: zecAddress, ...classification }
             }
 
-            return { wallet, type: "btc", xpub: val("swal-xpub") }
+            return { wallet, type: "btc", xpub: val("swal-xpub"), ...classification }
         }
 
     })
@@ -1323,7 +1373,9 @@ async function editWallet(id) {
 
         customClass: { popup: "wallet-popup" },
 
-        html: `<input id="swal-wallet" class="swal2-input" value="${escapeHtml(wallet.wallet)}">` + fieldsHtml,
+        html: `<input id="swal-wallet" class="swal2-input" value="${escapeHtml(wallet.wallet)}">` + fieldsHtml + classificationHtml(wallet),
+
+        willOpen: () => bindClassification(Swal.getHtmlContainer()),
 
         showCancelButton: true,
         confirmButtonText: "Save",
@@ -1334,12 +1386,13 @@ async function editWallet(id) {
 
         preConfirm: async () => {
             const name = cleanInput(document.getElementById("swal-wallet").value)
+            const classification = readClassification(Swal.getHtmlContainer())
 
             if (isZecShielded) {
                 const ufvk = val("swal-ufvk")
                 const birthday = val("swal-birthday")
                 return {
-                    body: { id: wallet.id, wallet: name, ufvk, birthday },
+                    body: { id: wallet.id, wallet: name, ufvk, birthday, ...classification },
                     rescan: ufvk !== wallet.ufvk || Number(birthday) !== Number(wallet.birthday)
                 }
             }
@@ -1347,7 +1400,7 @@ async function editWallet(id) {
             if (isZec) {
                 const address = val("swal-address")
                 return {
-                    body: { id: wallet.id, wallet: name, address },
+                    body: { id: wallet.id, wallet: name, address, ...classification },
                     rescan: address !== wallet.address
                 }
             }
@@ -1358,7 +1411,7 @@ async function editWallet(id) {
                 const viewKey = val("swal-viewkey")
                 const restoreHeight = val("swal-restore") || 0
                 return {
-                    body: { id: wallet.id, wallet: name, address, viewKey, restoreHeight },
+                    body: { id: wallet.id, wallet: name, address, viewKey, restoreHeight, ...classification },
                     rescan: address !== wallet.address
                         || viewKey !== wallet.viewKey
                         || Number(restoreHeight) !== Number(wallet.restoreHeight),
@@ -1372,7 +1425,7 @@ async function editWallet(id) {
 
             const xpub = val("swal-xpub")
             return {
-                body: { id: wallet.id, wallet: name, xpub },
+                body: { id: wallet.id, wallet: name, xpub, ...classification },
                 rescan: xpub !== wallet.xpub
             }
         }

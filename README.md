@@ -44,6 +44,7 @@ Bitcoin Core / Monero Node / Zcash Node
 - Derive Bitcoin addresses locally and query your Electrum server.
 - Scan Monero view-only wallets and detect most spends from transaction rings.
 - Scan Zcash unified viewing keys locally through your Zcash Node's lightwalletd.
+- Label each wallet as Cold Storage or Hot Wallet and attach optional notes.
 - Keep wallet data on your Umbrel. No third-party balance APIs or analytics.
 
 <p align="right"><a href="#top">back to top</a></p>
