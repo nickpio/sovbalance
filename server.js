@@ -11,6 +11,7 @@ const bip32 = BIP32Factory(ecc);
 const { zpubToXpub, ypubToXpub } = require('./derive');
 const monero = require('./monero');
 const zcash = require('./zcash');
+const { createCanary } = require('./canary');
 
 
 const isDocker = fs.existsSync("/.dockerenv");
@@ -24,6 +25,9 @@ const appPort = process.env.PORT || 3710;
 
 const DATA_DIR = isDocker ? "/data" : __dirname + "/data";
 const DATA_FILE = DATA_DIR + "/wallets.json";
+
+const canary = createCanary({ dataDir: DATA_DIR });
+const CANARY_SCAN_MS = Math.max(0, parseInt(process.env.CANARY_SCAN_SECONDS || "300", 10) || 0) * 1000;
 
 
 const app = express();
@@ -201,6 +205,15 @@ function saveWalletsToResponse(res) {
     console.error("WRITE ERROR:", e)
     res.status(500).json({ error: e.code === "EACCES" ? "Could not save wallets (permission denied)" : "Could not save wallets" })
     return false
+  }
+}
+
+
+function forgetCanary(wallet) {
+  try {
+    canary.forget(wallet.id)
+  } catch (e) {
+    console.error("Could not reset canary state:", e)
   }
 }
 
@@ -538,6 +551,9 @@ app.get("/status", (req, res) => {
   if (electrumConfigured() && !electrum && electrumError) {
     issues.push({ key: "electrum", level: "error", message: electrumError })
   }
+  for (const issue of canary.issues()) {
+    issues.push(issue)
+  }
   res.json({ ok: issues.length === 0, issues })
 });
 
@@ -548,6 +564,46 @@ app.get("/nodes", (req, res) => {
     zec: zcash.isConfigured()
   })
 });
+
+
+// Cold storage canary. The config lives on the server so alerts keep working
+// while no browser is open. Secrets are returned to the authenticated UI so
+// the settings form can show and edit them.
+app.get("/canary", (req, res) => {
+  res.json({
+    ...canary.snapshot(),
+    scanSeconds: CANARY_SCAN_MS / 1000
+  })
+})
+
+
+app.post("/canary", (req, res) => {
+  try {
+    const wasEnabled = canary.snapshot().enabled
+    const saved = canary.saveConfig(req.body || {})
+    if (!wasEnabled && saved.enabled) {
+      try {
+        canary.seed(wallets)
+      } catch (e) {
+        console.error("Could not seed canary baselines:", e)
+      }
+    }
+    res.json({ ok: true, ...saved })
+  } catch (e) {
+    if (!e.validation) console.error("CANARY CONFIG ERROR:", e)
+    res.status(e.validation ? 400 : 500).json({ error: e.validation ? e.message : "Could not save alert settings" })
+  }
+})
+
+
+app.post("/canary/test", async (req, res) => {
+  try {
+    res.json(await canary.sendTest(req.body || {}))
+  } catch (e) {
+    if (!e.validation) console.error("CANARY TEST ERROR:", e.message)
+    res.status(e.validation ? 400 : 502).json({ error: e.message || "Test notification failed" })
+  }
+})
 
 
 const PRICE_UA = "sovBalance/" + appVersion
@@ -704,6 +760,7 @@ async function rescanWallets(filter) {
         console.error("Error scanning wallet:", e)
         w.error = "Scan failed: " + (e.message || "unknown error")
       }
+      await checkCanary(w)
     }
   }
 
@@ -716,11 +773,26 @@ async function rescanWallets(filter) {
 }
 
 
+// A successful scan is compared with the last one for cold storage alerts.
+// Shielded Zcash wallets that are still syncing report a partial balance, so
+// they are skipped until the scan completes.
+async function checkCanary(w) {
+  if (w.error) return
+  if (!wallets.some(x => x.id === w.id)) return
+  if (walletType(w) === "zec" && w.ufvk && w.sync) return
+  try {
+    await canary.observe(w)
+  } catch (e) {
+    console.error("Canary check failed:", e)
+  }
+}
+
+
 // Monero spends only become visible once the view-only wallet is refreshed
 // again, so keep those wallets current without waiting for a manual Refresh.
 async function refreshXmrWallets() {
 
-  if (walletsRescan || xmrRefresh || !monero.isConfigured()) return
+  if (walletsRescan || xmrRefresh || canaryScan || !monero.isConfigured()) return
   if (!wallets.some(w => walletType(w) === "xmr")) return
 
   xmrRefresh = rescanWallets(w => walletType(w) === "xmr")
@@ -747,6 +819,46 @@ function scheduleXmrRefresh() {
 }
 
 
+// Background check for cold storage wallets. Without it the canary would only
+// fire when somebody pressed Sync.
+let canaryScan = null
+
+async function monitorColdWallets() {
+
+  if (!CANARY_SCAN_MS) return
+  if (canaryScan || walletsRescan || xmrRefresh) return
+  if (!canary.wantsScan()) return
+
+  loadWallets()
+  if (!wallets.some(w => w.category === "cold")) return
+
+  canaryScan = rescanWallets(w => w.category === "cold")
+  try {
+    await canaryScan
+  } finally {
+    canaryScan = null
+  }
+
+}
+
+
+function scheduleCanaryScan(delay = CANARY_SCAN_MS) {
+
+  if (!CANARY_SCAN_MS) return
+
+  setTimeout(async () => {
+    try {
+      await monitorColdWallets()
+    } catch (e) {
+      console.error("Canary scan error:", e)
+    } finally {
+      scheduleCanaryScan()
+    }
+  }, delay)
+
+}
+
+
 app.get("/wallets", async (req, res) => {
 
   try {
@@ -754,6 +866,9 @@ app.get("/wallets", async (req, res) => {
     let rescan = req.query.rescan === "true";
 
     if (rescan) {
+      if (canaryScan) {
+        await canaryScan
+      }
       if (!walletsRescan) {
         walletsRescan = (async () => {
           try {
@@ -768,7 +883,7 @@ app.get("/wallets", async (req, res) => {
       }
 
       await walletsRescan
-    } else if (!walletsRescan && !xmrRefresh) {
+    } else if (!walletsRescan && !xmrRefresh && !canaryScan) {
       loadWallets();
     }
 
@@ -924,12 +1039,16 @@ app.post("/wallet/remove", (req, res) => {
   const address = (req.body.address || "").trim()
 
   const before = wallets.length
+  let removed = []
 
   if (id !== undefined && id !== null && id !== "") {
+    removed = wallets.filter(w => w.id === Number(id))
     wallets = wallets.filter(w => w.id !== Number(id))
   } else if (xpub) {
+    removed = wallets.filter(w => w.xpub === xpub)
     wallets = wallets.filter(w => w.xpub !== xpub)
   } else if (address) {
+    removed = wallets.filter(w => w.address === address)
     wallets = wallets.filter(w => w.address !== address)
   } else {
     return res.status(400).json({ error: "id required" })
@@ -938,6 +1057,8 @@ app.post("/wallet/remove", (req, res) => {
   if (wallets.length === before) {
     return res.status(404).json({ error: "wallet not found" })
   }
+
+  for (const w of removed) forgetCanary(w)
 
   if (!saveWalletsToResponse(res)) return
 
@@ -972,6 +1093,7 @@ app.post("/wallet/key-images", async (req, res) => {
     current.balance = imported.balance
     current.autoSpends = imported.autoSpends
     delete current.error
+    await checkCanary(current)
     if (!saveWalletsToResponse(res)) return
     res.json({ ok: true, ...imported })
   } catch (e) {
@@ -1019,9 +1141,15 @@ app.post("/wallet/update", (req, res) => {
     return res.status(400).json({ error: classification.error })
   }
 
+  const wasCold = current.category === "cold"
   current.wallet = wallet
   applyClassification(current, classification.fields)
   Object.assign(current, validated.fields)
+  if (!wasCold && current.category === "cold") {
+    // The next scan becomes the baseline, so the first check after labeling a
+    // wallet does not alert on an old balance change.
+    forgetCanary(current)
+  }
   if (validated.fields.type === "zec") {
     if (validated.fields.ufvk) {
       delete current.address
@@ -1130,6 +1258,7 @@ async function start() {
   checkNodes()
 
   scheduleXmrRefresh()
+  scheduleCanaryScan(Math.min(CANARY_SCAN_MS, 30 * 1000))
 
 }
 

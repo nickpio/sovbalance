@@ -17,7 +17,7 @@ Track Bitcoin, Monero, and Zcash using the node services you run. Your wallet ke
 [![Umbrel](https://img.shields.io/badge/Runs%20on-Umbrel-3b82f6?style=for-the-badge)](#installation)
 [![License](https://img.shields.io/badge/license-MIT-0f766e?style=for-the-badge)](#license)
 
-[**Features**](#features) &nbsp;·&nbsp; [**Install**](#installation) &nbsp;·&nbsp; [**Usage**](#usage) &nbsp;·&nbsp; [**Privacy**](#privacy) &nbsp;·&nbsp; [**Development**](#local-development) &nbsp;·&nbsp; [**License**](#license)
+[**Features**](#features) &nbsp;·&nbsp; [**Install**](#installation) &nbsp;·&nbsp; [**Usage**](#usage) &nbsp;·&nbsp; [**Canary**](#cold-storage-canary) &nbsp;·&nbsp; [**Privacy**](#privacy) &nbsp;·&nbsp; [**Development**](#local-development) &nbsp;·&nbsp; [**License**](#license)
 
 </div>
 
@@ -45,6 +45,7 @@ Bitcoin Core / Monero Node / Zcash Node
 - Scan Monero view-only wallets and detect most spends from transaction rings.
 - Scan Zcash unified viewing keys locally through your Zcash Node's lightwalletd.
 - Label each wallet as Cold Storage or Hot Wallet and attach optional notes.
+- Send a canary alert to a webhook, Discord, Slack, ntfy, Telegram, or Gotify when funds leave a Cold Storage wallet.
 - Keep wallet data on your Umbrel. No third-party balance APIs or analytics.
 
 <p align="right"><a href="#top">back to top</a></p>
@@ -151,6 +152,54 @@ Click **Refresh** to update prices, or **Sync** to update linked wallet balances
 
 Sort the table by name, share of the total (%), or currency using the buttons above it. Click the active button again to reverse the order. Your choice is remembered in the browser.
 
+Label a wallet as **Cold Storage** in its Add or Edit dialog, then open **Settings → Cold storage canary** to choose where alerts go. **Send test** checks the setup before you rely on it.
+
+---
+
+## Cold storage canary
+
+A canary tripwire for funds that should stay put. When a wallet labeled **Cold Storage** loses funds, sovBalance sends a notification with the wallet name, asset, and the amount that left.
+
+1. Add or edit a wallet and set its storage type to **Cold Storage**.
+2. Open **Settings → Cold storage canary**.
+3. Turn it **On**, pick a service, and fill in its details.
+4. Press **Send test**, then **Save alerts**.
+
+| Service | What to enter |
+|-----|------|
+| Generic webhook | Any HTTP(S) URL. Receives a JSON payload. Optional bearer token. |
+| Discord | A channel webhook URL. |
+| Slack | An incoming webhook URL. |
+| ntfy | A topic URL such as `https://ntfy.sh/your-topic`. Optional access token. |
+| Telegram | A bot token from [@BotFather](https://t.me/BotFather) and the chat ID to message. |
+| Gotify | Your Gotify server URL and an application token. |
+
+Cold wallets are checked in the background every 5 minutes by default (`CANARY_SCAN_SECONDS`, `0` disables the automatic check). Pressing **Sync** also checks them. Turning the canary on uses each cold wallet's last known balance as the starting point. The first successful scan after a wallet is labeled Cold Storage records a fresh baseline, so labeling an existing wallet does not alert on its past activity.
+
+A notification means the balance dropped between two successful scans. It cannot see a spend that an incoming payment fully offset within the same interval, and moving coins between addresses in a cold wallet without changing the total will not trigger it. Delivery failures are retried on the next check and shown in the notice bar.
+
+The generic webhook receives:
+
+```json
+{
+  "event": "cold-storage-spend",
+  "title": "Cold storage spend detected",
+  "message": "Funds moved out of \"Vault\" (BTC): ...",
+  "text": "Cold storage spend detected\n\nFunds moved out of ...",
+  "wallet": {
+    "id": 3,
+    "name": "Vault",
+    "asset": "btc",
+    "previousBalance": 0.5,
+    "balance": 0.1,
+    "amount": 0.4
+  },
+  "at": "2026-12-06T14:00:00.000Z"
+}
+```
+
+**Send test** posts the same shape with `"event": "canary-test"` and `"wallet": null`, so an automation keyed to real spends can ignore it.
+
 ---
 
 ## Privacy
@@ -160,6 +209,8 @@ No third-party balance APIs. No analytics. Bitcoin xpubs, Monero view keys, and 
 A Zcash unified viewing key reveals the full account history to whoever holds it. It's stored in plaintext in `wallets.json`, the same as a Monero view key. Spend keys are never required.
 
 USD prices may be fetched from public price APIs. Wallet keys and balances are not sent with those requests.
+
+Cold storage canary notifications are sent only after you configure a service and turn the canary on. The alert contains the wallet name, asset, previous and new balances, and the amount that moved. It does not include keys or addresses.
 
 ---
 
@@ -216,6 +267,7 @@ Zcash Node
   - Monero wallet-rpc files: `${APP_DATA_DIR}/monero-wallets`
   - Monero spend-detection caches: `${APP_DATA_DIR}/data/monero`
   - Shielded Zcash scan databases: `${APP_DATA_DIR}/data/zcash`
+  - Canary config and balance baselines: `${APP_DATA_DIR}/data/canary.json` and `canary-state.json`
 - **Dependencies:** none are required. `exports.sh` loads the Electrum server, Monero Node, and Zcash Node variables when those apps are installed, and `GET /nodes` reports which ones were found.
 
 ---
@@ -231,8 +283,9 @@ node server.js
 - **Bitcoin:** set `ELECTRUM_HOST` (and optionally `ELECTRUM_PORT`, default 50001) to point at an Electrum server.
 - **Zcash:** `zcash.js` looks for `zec-scan` at `$ZEC_SCAN`, `/usr/local/bin/zec-scan`, or `zecscan/target/release/zec-scan`. Shielded wallets need `ZCASH_LWD_HOST` (and optionally `ZCASH_LWD_PORT`, default 9067) pointing at lightwalletd.
 - **Monero:** set `WALLET_RPC_HOST` / `WALLET_RPC_PORT` for a `monero-wallet-rpc`. For spend detection, also set `MONERO_DAEMON_HOST` / `MONERO_DAEMON_PORT` / `MONERO_DAEMON_USER` / `MONERO_DAEMON_PASS` for the monerod it syncs from. Leave the daemon variables unset for a plain view-only balance. Setting `MONERO_DAEMON_HOST` to an empty string (as the Umbrel compose file does when Monero Node isn't installed) hides Monero entirely.
+- **Canary:** `CANARY_SCAN_SECONDS` sets how often cold storage wallets are checked in the background (default 300, `0` disables automatic checks). Manual Sync still checks them.
 - Currencies whose variables are unset are hidden in the UI.
-- `node monero.js --self-test` runs the key image parser and spend classifier tests.
+- `npm test` runs the canary tests, and `node monero.js --self-test` runs the key image parser and spend classifier tests.
 
 ---
 
