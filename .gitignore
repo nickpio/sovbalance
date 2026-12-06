@@ -4,3 +4,7 @@ zecscan/target/
 data/monero/
 data/wallets.json.corrupt-*
 data/wallets.json.tmp
+data/canary.json
+data/canary.json.tmp
+data/canary-state.json
+data/canary-state.json.tmp

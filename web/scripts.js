@@ -546,8 +546,206 @@ function syncSettingsTabs() {
     })
 }
 
-function openSettings() {
+// Notification targets offered by the server's cold storage canary.
+const CANARY_SERVICES = {
+    webhook: {
+        label: "Generic webhook",
+        hint: "Sends a JSON alert to any HTTP endpoint. Add a bearer token if your endpoint needs one.",
+        fields: { url: "https://example.com/hooks/sovbalance", token: "Bearer token (optional)", chatId: null }
+    },
+    discord: {
+        label: "Discord",
+        hint: "Create a webhook in a Discord channel and paste its URL here.",
+        fields: { url: "Discord webhook URL", token: null, chatId: null }
+    },
+    slack: {
+        label: "Slack",
+        hint: "Create an incoming webhook for a Slack channel and paste its URL here.",
+        fields: { url: "Slack webhook URL", token: null, chatId: null }
+    },
+    ntfy: {
+        label: "ntfy",
+        hint: "Paste the URL of an ntfy topic. Add an access token for protected topics.",
+        fields: { url: "https://ntfy.sh/your-topic", token: "Access token (optional)", chatId: null }
+    },
+    telegram: {
+        label: "Telegram",
+        hint: "Create a bot with @BotFather, then send it a message so it can reply to your chat ID.",
+        fields: { url: null, token: "Bot token (123456:ABC…)", chatId: "Chat ID (e.g. 123456789)" }
+    },
+    gotify: {
+        label: "Gotify",
+        hint: "Use your Gotify server URL and an application token created in the web UI.",
+        fields: { url: "https://gotify.example.com", token: "App token", chatId: null }
+    }
+}
+
+function syncCanaryFields(service) {
+    const spec = CANARY_SERVICES[service] || CANARY_SERVICES.webhook
+    const fields = { url: "canary-url", token: "canary-token", chatId: "canary-chat" }
+    for (const [field, id] of Object.entries(fields)) {
+        const input = document.getElementById(id)
+        const placeholder = spec.fields[field]
+        input.hidden = !placeholder
+        if (placeholder) input.placeholder = placeholder
+    }
+    document.getElementById("canary-hint").textContent = spec.hint
+}
+
+function readCanaryForm() {
+    const active = document.querySelector("[data-canary-enabled].active")
+    return {
+        enabled: !!(active && active.dataset.canaryEnabled === "true"),
+        service: document.getElementById("canary-service").value,
+        url: document.getElementById("canary-url").value.trim(),
+        token: document.getElementById("canary-token").value.trim(),
+        chatId: document.getElementById("canary-chat").value.trim()
+    }
+}
+
+function setCanaryResult(text, level = "") {
+    const el = document.getElementById("canary-result")
+    if (!el) return
+    el.textContent = text
+    el.className = "wallet-hint canary-result" + (level ? " " + level : "")
+}
+
+async function canaryApi(path, body) {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 20000)
+    try {
+        const r = await fetch(path, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+            signal: controller.signal
+        })
+        const data = await r.json().catch(() => null)
+        if (!r.ok) {
+            throw new Error((data && data.error) || ("Request failed (HTTP " + r.status + ")"))
+        }
+        if (!data) {
+            throw new Error(r.redirected || r.status === 401 || r.status === 403
+                ? "Log in to Umbrel to make changes"
+                : "The server sent an unreadable response")
+        }
+        return data
+    } catch (e) {
+        if (e.name === "AbortError") throw new Error("Request timed out")
+        throw new Error(errorMessage(e, "Request failed"))
+    } finally {
+        clearTimeout(timer)
+    }
+}
+
+function bindCanarySettings(cfg) {
+    const toggles = document.querySelectorAll("[data-canary-enabled]")
+
+    function setEnabled(enabled) {
+        toggles.forEach(btn => {
+            const on = (btn.dataset.canaryEnabled === "true") === enabled
+            btn.classList.toggle("active", on)
+            btn.setAttribute("aria-pressed", on ? "true" : "false")
+        })
+    }
+
+    toggles.forEach(btn => btn.addEventListener("click", () => setEnabled(btn.dataset.canaryEnabled === "true")))
+    setEnabled(!!cfg.enabled)
+
+    const select = document.getElementById("canary-service")
+    select.value = CANARY_SERVICES[cfg.service] ? cfg.service : "webhook"
+    const syncService = () => syncCanaryFields(select.value)
+    select.addEventListener("change", syncService)
+    syncService()
+
+    if (cfg.lastError) {
+        setCanaryResult("Last delivery failed: " + cfg.lastError, "error")
+    } else if (cfg.lastAlert) {
+        setCanaryResult("Last alert: " + new Date(cfg.lastAlert.at).toLocaleString() + " — " + cfg.lastAlert.wallet)
+    } else {
+        setCanaryResult("No alerts sent yet.")
+    }
+
+    const testBtn = document.getElementById("canary-test")
+    const saveBtn = document.getElementById("canary-save")
+
+    if (!canWrite) {
+        const fields = [
+            ...toggles,
+            select,
+            document.getElementById("canary-url"),
+            document.getElementById("canary-token"),
+            document.getElementById("canary-chat")
+        ]
+        fields.forEach(el => { el.disabled = true })
+        testBtn.disabled = true
+        saveBtn.disabled = true
+        setCanaryResult("Log in to Umbrel to configure cold storage alerts.", "error")
+        return
+    }
+
+    testBtn.addEventListener("click", async () => {
+        testBtn.disabled = true
+        setCanaryResult("Sending test notification…")
+        try {
+            await canaryApi("/canary/test", readCanaryForm())
+            const service = CANARY_SERVICES[select.value]
+            setCanaryResult("Test sent" + (service ? " to " + service.label : "") + ".", "ok")
+        } catch (e) {
+            setCanaryResult("Test failed: " + errorMessage(e), "error")
+        } finally {
+            testBtn.disabled = false
+        }
+    })
+
+    saveBtn.addEventListener("click", async () => {
+        saveBtn.disabled = true
+        setCanaryResult("Saving…")
+        try {
+            const data = await canaryApi("/canary", readCanaryForm())
+            if (data.lastError) {
+                setCanaryResult("Saved, but the last alert failed: " + data.lastError, "error")
+            } else {
+                setCanaryResult(data.enabled ? "Canary armed." : "Alert settings saved. The canary is off.", "ok")
+            }
+        } catch (e) {
+            setCanaryResult("Could not save: " + errorMessage(e), "error")
+        } finally {
+            saveBtn.disabled = false
+        }
+    })
+}
+
+async function openSettings() {
     if (!requireSwal()) return
+
+    let canaryConfig = {
+        enabled: false,
+        service: "webhook",
+        url: "",
+        token: "",
+        chatId: "",
+        scanSeconds: 300,
+        lastAlert: null,
+        lastError: null
+    }
+    let canaryLoadError = ""
+    if (canWrite) {
+        try {
+            canaryConfig = { ...canaryConfig, ...(await fetchJson("/canary", 10000)) }
+        } catch (e) {
+            console.error("canary settings error", e)
+            canaryLoadError = errorMessage(e)
+        }
+    }
+
+    const scanSeconds = Number(canaryConfig.scanSeconds)
+    const cadence = !Number.isFinite(scanSeconds) || scanSeconds <= 0
+        ? "Cold wallets are checked when you press Sync."
+        : scanSeconds >= 120
+            ? `Cold wallets are checked every ${Math.round(scanSeconds / 60)} minutes.`
+            : `Cold wallets are checked every ${scanSeconds} seconds.`
+
     const assetTabs = ASSETS.map(asset =>
         `<button type="button" class="asset-tab" data-setting="asset" data-value="${asset}" data-asset="${asset}">${asset.toUpperCase()}</button>`
     ).join("")
@@ -561,6 +759,10 @@ function openSettings() {
       ).join("")}
     </div>
   </div>`).join("")
+
+    const serviceOptions = Object.entries(CANARY_SERVICES)
+        .map(([id, service]) => `<option value="${id}">${escapeHtml(service.label)}</option>`)
+        .join("")
 
     Swal.fire({
         title: "Settings",
@@ -582,6 +784,25 @@ function openSettings() {
   <div class="settings-label">Amount units</div>
   ${unitRows}
 </div>
+<div class="settings-section canary-section">
+  <div class="settings-label">Cold storage canary</div>
+  <div class="wallet-hint">Get a notification when funds leave a wallet labeled Cold Storage. ${escapeHtml(cadence)}</div>
+  ${canaryLoadError ? `<div class="wallet-hint canary-result error">Could not load alert settings: ${escapeHtml(canaryLoadError)}</div>` : ""}
+  <div class="asset-tabs canary-toggle" role="group" aria-label="Cold storage canary">
+    <button type="button" class="asset-tab" data-canary-enabled="false">Off</button>
+    <button type="button" class="asset-tab" data-canary-enabled="true">On</button>
+  </div>
+  <select id="canary-service" class="swal2-select canary-select">${serviceOptions}</select>
+  <input id="canary-url" class="swal2-input canary-input" value="${escapeHtml(canaryConfig.url || "")}" placeholder="Webhook URL" spellcheck="false" autocomplete="off">
+  <input id="canary-token" class="swal2-input canary-input" value="${escapeHtml(canaryConfig.token || "")}" placeholder="Token" spellcheck="false" autocomplete="off">
+  <input id="canary-chat" class="swal2-input canary-input" value="${escapeHtml(canaryConfig.chatId || "")}" placeholder="Chat ID" spellcheck="false" autocomplete="off">
+  <div id="canary-hint" class="wallet-hint"></div>
+  <div class="canary-actions">
+    <button type="button" class="btn btn-secondary" id="canary-test">Send test</button>
+    <button type="button" class="btn btn-primary" id="canary-save">Save alerts</button>
+  </div>
+  <div id="canary-result" class="wallet-hint canary-result" role="status"></div>
+</div>
 `,
         willOpen: () => {
             syncSettingsTabs()
@@ -594,6 +815,7 @@ function openSettings() {
                     syncSettingsTabs()
                 })
             })
+            bindCanarySettings(canaryConfig)
         }
     })
 }

@@ -478,6 +478,53 @@ footer {
     display: none;
 }
 
+.canary-section {
+    border-top: 1px solid var(--border);
+    padding-top: 16px;
+}
+
+.canary-section .wallet-hint {
+    margin-top: 6px;
+}
+
+.canary-toggle {
+    margin-top: 12px;
+}
+
+.swal2-select.canary-select {
+    width: 97%;
+    margin: 12px auto 0;
+    padding: 10px;
+}
+
+.canary-input[hidden] {
+    display: none;
+}
+
+.canary-actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 12px;
+}
+
+.canary-actions .btn {
+    flex: 1;
+}
+
+.canary-result {
+    min-height: 17px;
+}
+
+.canary-result.ok {
+    color: #22c55e;
+    opacity: 1;
+}
+
+.canary-result.error {
+    color: #ef4444;
+    opacity: 1;
+}
+
 .swal2-input,
 .swal2-textarea {
     font-family: monospace;
